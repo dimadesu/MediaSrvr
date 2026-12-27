@@ -27,7 +27,6 @@ import android.widget.Button
 import android.widget.Toast
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkRequest
 import android.net.LinkProperties
 import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
@@ -520,13 +519,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Prefer registerDefaultNetworkCallback when available to get broad updates
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                connectivityManager?.registerDefaultNetworkCallback(networkCallback!!)
-            } else {
-                val req = NetworkRequest.Builder().build()
-                connectivityManager?.registerNetworkCallback(req, networkCallback!!)
-            }
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback!!)
         } catch (e: Exception) {
             e.printStackTrace()
         }
