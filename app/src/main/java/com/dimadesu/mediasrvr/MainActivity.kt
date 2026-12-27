@@ -173,8 +173,9 @@ class MainActivity : AppCompatActivity() {
     private val REQ_POST_NOTIFICATIONS = 1001
     private val startupCoordinator = ServerStartupManager.coordinator
 
-    // ViewModel that holds log lines across configuration changes
+    // ViewModels that hold log lines and RTMP URLs across configuration changes
     private lateinit var logViewModel: LogViewModel
+    private lateinit var urlViewModel: UrlViewModel
     private lateinit var logAdapter: ArrayAdapter<String>
     private lateinit var urlAdapter: UrlAdapter
     private var connectivityManager: ConnectivityManager? = null
@@ -315,7 +316,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Initialize URL RecyclerView
+        // Initialize URL RecyclerView and retain URLs in ViewModel across configuration changes
         val rvUrls = findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rvUrls)
         val urlLayoutManager = androidx.recyclerview.widget.LinearLayoutManager(this)
         rvUrls.layoutManager = urlLayoutManager
@@ -327,13 +328,19 @@ class MainActivity : AppCompatActivity() {
         }
         rvUrls.adapter = urlAdapter
 
-        // Load URLs initially (include interface/display names next to each URL)
-        lifecycleScope.launch(Dispatchers.IO) {
-            val urls = buildRtmpUrls(getDeviceIpPairs())
-            launch(Dispatchers.Main) {
-                urlAdapter.submitList(urls)
+        urlViewModel = androidx.lifecycle.ViewModelProvider(this).get(UrlViewModel::class.java)
+        val cachedUrls = urlViewModel.urls.value
+        if (cachedUrls.isNotEmpty()) {
+            urlAdapter.submitList(cachedUrls)
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                urlViewModel.urls.collect { urls ->
+                    urlAdapter.submitList(urls)
+                }
             }
         }
+        urlViewModel.refreshUrls()
     }
 
     /**
@@ -462,12 +469,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshIps() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val urls = buildRtmpUrls(getDeviceIpPairs())
-            launch(Dispatchers.Main) {
-                urlAdapter.submitList(urls)
-            }
-        }
+        urlViewModel.refreshUrls()
     }
 
     // removed unused native declaration; keep main external API above
@@ -505,43 +507,6 @@ class MainActivity : AppCompatActivity() {
             e.printStackTrace()
         }
         return ipList
-    }
-
-    // Build full RTMP URLs from (interface display name, ip) pairs
-    // Returns a list of pairs: first = interface/display name, second = full RTMP URL
-    private fun buildRtmpUrls(ipPairs: List<Pair<String, String>>): List<Pair<String, String>> {
-        val urls = mutableListOf<Pair<String, String>>()
-        // include localhost entry
-        urls.add(Pair("localhost", "rtmp://localhost:1935/publish/live"))
-        for ((ifName, ip) in ipPairs) {
-            urls.add(Pair(ifName, "rtmp://$ip:1935/publish/live"))
-        }
-        return urls
-    }
-
-    // Returns a list of (interface display name, IPv4 address) pairs
-    private fun getDeviceIpPairs(): List<Pair<String, String>> {
-        val results = mutableListOf<Pair<String, String>>()
-        try {
-            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
-            val mobileIfRegex = Regex("(?i).*(rmnet|ccmni|pdp|wwan|rmnet_data|rmnet_qti).*")
-            while (interfaces.hasMoreElements()) {
-                val nif = interfaces.nextElement()
-                val ifName = nif.displayName ?: nif.name ?: ""
-                if (mobileIfRegex.matches(ifName)) continue
-                val addrs = nif.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
-                        val host = addr.hostAddress ?: continue
-                        results.add(Pair(ifName, host))
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return results
     }
 
     // Returns a formatted string containing device IPs on available network interfaces
