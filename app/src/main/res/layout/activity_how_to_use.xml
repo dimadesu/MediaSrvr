@@ -41,7 +41,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="To stop the server tap the button in the notification."
+                android:text="To stop the server tap the 'Stop server' button on the main screen or the button in the notification."
                 android:textSize="16sp"
                 android:layout_marginBottom="8dp" />
 
