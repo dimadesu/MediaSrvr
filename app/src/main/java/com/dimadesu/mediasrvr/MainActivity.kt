@@ -58,6 +58,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         private const val TAG = "MediaSrvr"
+        private const val STATE_SCROLL_Y = "state_scroll_y"
+        private const val STATE_FOLLOWING_BOTTOM = "state_following_bottom"
 
         private fun startForegroundServiceCompat(appContext: Context) {
             try {
@@ -176,8 +178,12 @@ class MainActivity : AppCompatActivity() {
     // ViewModels that hold log lines and RTMP URLs across configuration changes
     private lateinit var logViewModel: LogViewModel
     private lateinit var urlViewModel: UrlViewModel
+    private lateinit var scrollView: android.widget.ScrollView
     private lateinit var logAdapter: ArrayAdapter<String>
     private lateinit var urlAdapter: UrlAdapter
+    private var pendingScrollRestore = false
+    private var savedScrollY = 0
+    private var savedFollowingBottom = false
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var hotspotReceiver: android.content.BroadcastReceiver? = null
@@ -227,7 +233,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Initialize log UI and ViewModel once in onCreate so state survives config changes
-        val scrollView = findViewById<android.widget.ScrollView>(R.id.scrollView)
+        scrollView = findViewById(R.id.scrollView)
+        if (savedInstanceState != null) {
+            pendingScrollRestore = true
+            savedScrollY = savedInstanceState.getInt(STATE_SCROLL_Y, 0)
+            savedFollowingBottom = savedInstanceState.getBoolean(STATE_FOLLOWING_BOTTOM, false)
+        }
         val rvLogs = findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rvLogs)
         val layoutManager = androidx.recyclerview.widget.LinearLayoutManager(this)
         rvLogs.layoutManager = layoutManager
@@ -235,18 +246,37 @@ class MainActivity : AppCompatActivity() {
         rvLogs.adapter = logAdapterRv
         logViewModel = androidx.lifecycle.ViewModelProvider(this, androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application)).get(LogViewModel::class.java)
         logViewModel.lines.observe(this) { newLines ->
+            val shouldRestore = pendingScrollRestore
             // Check if ScrollView is at bottom (user is viewing latest logs)
-            val atBottom = if (scrollView.isNotEmpty()) {
+            val atBottom = if (!shouldRestore && scrollView.isNotEmpty()) {
                 val child = scrollView.getChildAt(0)
-                scrollView.scrollY + scrollView.height >= child.height
+                ScrollStateHelper.isAtBottom(scrollView.scrollY, scrollView.height, child.height)
             } else {
-                true
+                false
             }
 
             // Submit the new list via ListAdapter (diff applied on background thread)
             logAdapterRv.submitList(ArrayList(newLines)) {
-                // Auto-scroll only if user was already at the bottom
-                if (newLines.isNotEmpty() && atBottom) {
+                if (shouldRestore && pendingScrollRestore) {
+                    pendingScrollRestore = false
+                    scrollView.post {
+                        if (scrollView.isNotEmpty()) {
+                            val child = scrollView.getChildAt(0)
+                            val targetY = ScrollStateHelper.computeRestoredScrollY(
+                                savedScrollY = savedScrollY,
+                                savedFollowingBottom = savedFollowingBottom,
+                                viewportHeight = scrollView.height,
+                                contentHeight = child.height
+                            )
+                            if (targetY == null) {
+                                scrollView.fullScroll(android.view.View.FOCUS_DOWN)
+                            } else {
+                                scrollView.scrollTo(0, targetY)
+                            }
+                        }
+                    }
+                } else if (newLines.isNotEmpty() && atBottom) {
+                    // Auto-scroll only if user was already at the bottom
                     scrollView.post {
                         scrollView.fullScroll(android.view.View.FOCUS_DOWN)
                     }
@@ -389,6 +419,22 @@ class MainActivity : AppCompatActivity() {
         Thread {
             startNodeWithArguments(arrayOf("node", "$targetNodeDir/main.js"))
         }.start()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (this::scrollView.isInitialized && scrollView.isNotEmpty()) {
+            val child = scrollView.getChildAt(0)
+            outState.putInt(STATE_SCROLL_Y, scrollView.scrollY)
+            outState.putBoolean(
+                STATE_FOLLOWING_BOTTOM,
+                ScrollStateHelper.isFollowingOverflowBottom(
+                    scrollY = scrollView.scrollY,
+                    viewportHeight = scrollView.height,
+                    contentHeight = child.height
+                )
+            )
+        }
     }
 
     override fun onStart() {
