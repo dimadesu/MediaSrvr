@@ -270,7 +270,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (permissionRequest == PermissionRequest.AWAITING_RESUME) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            permissionRequest == PermissionRequest.AWAITING_RESUME
+        ) {
             // We're guaranteed to be RESUMED here, so request directly
             // (don't go through requestPermissionIfNeeded which re-checks lifecycle state)
             permissionRequest = PermissionRequest.IN_FLIGHT
