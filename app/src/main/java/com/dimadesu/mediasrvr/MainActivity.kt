@@ -170,7 +170,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val REQ_POST_NOTIFICATIONS = 1001
+    private val REQ_RUNTIME_PERMISSIONS = 1001
     private val startupCoordinator = ServerStartupManager.coordinator
 
     // ViewModels that hold log lines and RTMP URLs across configuration changes
@@ -289,6 +289,18 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+                launch {
+                    startupCoordinator.localNetworkDeniedToastPending.collect { pending ->
+                        if (pending) {
+                            startupCoordinator.consumeLocalNetworkDeniedToast()
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Local network permission denied; only localhost RTMP will work",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
             }
         }
 
@@ -395,48 +407,76 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun hasNotificationPermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasLocalNetworkPermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun missingRuntimePermissions(): List<String> {
+        val missing = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missing.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missing.add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+        return missing
+    }
+
     /**
-     * Resolve notification permission (Track 2).
+     * Resolve required runtime permissions (Track 2):
+     *  - POST_NOTIFICATIONS on Android 13+ (API 33+)
+     *  - ACCESS_LOCAL_NETWORK on Android 17+ (API 37+)
      * Reports result to [startupCoordinator] when resolved immediately,
      * or defers to [onResume] / [onRequestPermissionsResult].
      */
     private fun requestPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                Log.d(TAG, "Notification permission already granted")
-                startupCoordinator.onPermissionResolved(true)
-            // Guard: requestPermissions() can recreate the Activity; without this check
-            // the new Activity would re-call requestPermissions() in an infinite loop.
-            } else if (startupCoordinator.permissionRequestState != ServerStartupCoordinator.PermissionRequestState.IN_FLIGHT) {
-                Log.d(TAG, "Requesting notification permission")
-                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                    if (startupCoordinator.beginPermissionRequest()) {
-                        ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
-                    }
-                } else {
-                    startupCoordinator.markPermissionAwaitingResume()
+        val missing = missingRuntimePermissions()
+        if (missing.isEmpty()) {
+            Log.d(TAG, "All required runtime permissions already granted")
+            startupCoordinator.onPermissionResolved(granted = true, localNetworkGranted = true)
+        // Guard: requestPermissions() can recreate the Activity; without this check
+        // the new Activity would re-call requestPermissions() in an infinite loop.
+        } else if (startupCoordinator.permissionRequestState != ServerStartupCoordinator.PermissionRequestState.IN_FLIGHT) {
+            Log.d(TAG, "Requesting runtime permissions: $missing")
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                if (startupCoordinator.beginPermissionRequest()) {
+                    ActivityCompat.requestPermissions(this, missing.toTypedArray(), REQ_RUNTIME_PERMISSIONS)
                 }
+            } else {
+                startupCoordinator.markPermissionAwaitingResume()
             }
-        } else {
-            // Pre-Tiramisu: no runtime permission needed
-            startupCoordinator.onPermissionResolved(true)
         }
     }
 
     override fun onResume() {
         super.onResume()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                if (startupCoordinator.permissionResult != true) {
-                    Log.d(TAG, "Notification permission granted in Settings; promoting foreground service")
-                    startupCoordinator.onPermissionResolved(true)
-                }
-            } else if (startupCoordinator.consumeAwaitingResume()) {
+        if (startupCoordinator.consumeAwaitingResume()) {
+            val missing = missingRuntimePermissions()
+            if (missing.isEmpty()) {
+                Log.d(TAG, "All required runtime permissions granted before onResume")
+                startupCoordinator.onPermissionResolved(granted = true, localNetworkGranted = true)
+            } else {
                 // We're guaranteed to be RESUMED here, so request directly
                 // (don't go through requestPermissionIfNeeded which re-checks lifecycle state)
-                Log.d(TAG, "Requesting notification permission (from onResume)")
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+                Log.d(TAG, "Requesting runtime permissions (from onResume): $missing")
+                ActivityCompat.requestPermissions(this, missing.toTypedArray(), REQ_RUNTIME_PERMISSIONS)
             }
+        } else if (startupCoordinator.permissionResult == false && hasNotificationPermission()) {
+            Log.d(TAG, "Notification permission granted in Settings; promoting foreground service")
+            startupCoordinator.onPermissionResolved(
+                granted = true,
+                localNetworkGranted = hasLocalNetworkPermission()
+            )
         }
     }
 
@@ -539,10 +579,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_POST_NOTIFICATIONS) {
-            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-            Log.d(TAG, "Permission result: granted=$granted")
-            startupCoordinator.onPermissionResolved(granted)
+        if (requestCode == REQ_RUNTIME_PERMISSIONS) {
+            val notificationGranted = hasNotificationPermission()
+            val localNetworkGranted = hasLocalNetworkPermission()
+            Log.d(TAG, "Permission result: notifications=$notificationGranted, localNetwork=$localNetworkGranted")
+            startupCoordinator.onPermissionResolved(
+                granted = notificationGranted,
+                localNetworkGranted = localNetworkGranted
+            )
         }
     }
 

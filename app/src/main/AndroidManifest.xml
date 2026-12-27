@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Required on Android 17+ (targetSdk 37) to accept RTMP connections from other LAN/hotspot devices -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Required to observe network state changes -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Needed to observe Wi-Fi AP / hotspot state changes -->

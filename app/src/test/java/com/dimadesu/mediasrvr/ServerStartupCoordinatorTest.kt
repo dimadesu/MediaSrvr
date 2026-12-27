@@ -199,4 +199,59 @@ class ServerStartupCoordinatorTest {
             processScope.cancel()
         }
     }
+
+    @Test
+    fun localNetworkDenied_startsServiceAndNodeAndQueuesLocalNetworkToast() = runBlocking {
+        val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val coordinator = ServerStartupCoordinator(processScope, Dispatchers.Default)
+            val serviceStarts = AtomicInteger(0)
+            val nodeStarts = AtomicInteger(0)
+
+            coordinator.ensureStartup(
+                clearOldLog = {},
+                prepareAssets = {},
+                startService = { serviceStarts.incrementAndGet() },
+                startNode = { nodeStarts.incrementAndGet() }
+            )
+            coordinator.onPermissionResolved(granted = true, localNetworkGranted = false)
+            coordinator.serverStarted.first { it }
+
+            assertEquals(1, serviceStarts.get())
+            assertEquals(1, nodeStarts.get())
+            assertFalse(coordinator.permissionDeniedToastPending.value)
+            assertTrue(coordinator.localNetworkDeniedToastPending.value)
+
+            coordinator.consumeLocalNetworkDeniedToast()
+            assertFalse(coordinator.localNetworkDeniedToastPending.value)
+        } finally {
+            processScope.cancel()
+        }
+    }
+
+    @Test
+    fun bothPermissionsDenied_startsNodeOnlyAndQueuesBothToasts() = runBlocking {
+        val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val coordinator = ServerStartupCoordinator(processScope, Dispatchers.Default)
+            val serviceStarts = AtomicInteger(0)
+            val nodeStarts = AtomicInteger(0)
+
+            coordinator.ensureStartup(
+                clearOldLog = {},
+                prepareAssets = {},
+                startService = { serviceStarts.incrementAndGet() },
+                startNode = { nodeStarts.incrementAndGet() }
+            )
+            coordinator.onPermissionResolved(granted = false, localNetworkGranted = false)
+            coordinator.serverStarted.first { it }
+
+            assertEquals(0, serviceStarts.get())
+            assertEquals(1, nodeStarts.get())
+            assertTrue(coordinator.permissionDeniedToastPending.value)
+            assertTrue(coordinator.localNetworkDeniedToastPending.value)
+        } finally {
+            processScope.cancel()
+        }
+    }
 }

@@ -29,6 +29,7 @@ internal class ServerStartupCoordinator(
     private var startupInitiated = false
     private var assetsReady = false
     private var _permissionResult: Boolean? = null
+    private var _localNetworkGranted: Boolean = true
     private var nodeStarted = false
     private var serviceStarted = false
     private var _permissionRequestState = PermissionRequestState.NONE
@@ -44,6 +45,9 @@ internal class ServerStartupCoordinator(
 
     private val _permissionDeniedToastPending = MutableStateFlow(false)
     val permissionDeniedToastPending: StateFlow<Boolean> = _permissionDeniedToastPending.asStateFlow()
+
+    private val _localNetworkDeniedToastPending = MutableStateFlow(false)
+    val localNetworkDeniedToastPending: StateFlow<Boolean> = _localNetworkDeniedToastPending.asStateFlow()
 
     val permissionResult: Boolean?
         get() = synchronized(lock) { _permissionResult }
@@ -126,10 +130,11 @@ internal class ServerStartupCoordinator(
         }
     }
 
-    fun onPermissionResolved(granted: Boolean) {
+    fun onPermissionResolved(granted: Boolean, localNetworkGranted: Boolean = true) {
         var lateServiceStart: (() -> Unit)? = null
         synchronized(lock) {
             _permissionResult = granted
+            _localNetworkGranted = localNetworkGranted
             _permissionRequestState = PermissionRequestState.NONE
             if (granted && nodeStarted && !serviceStarted) {
                 serviceStarted = true
@@ -149,8 +154,13 @@ internal class ServerStartupCoordinator(
         _permissionDeniedToastPending.value = false
     }
 
+    fun consumeLocalNetworkDeniedToast() {
+        _localNetworkDeniedToastPending.value = false
+    }
+
     private fun tryStart() {
         val granted: Boolean
+        val localNetworkGranted: Boolean
         var serviceAction: (() -> Unit)? = null
         val nodeAction: (() -> Unit)?
         synchronized(lock) {
@@ -158,6 +168,7 @@ internal class ServerStartupCoordinator(
             if (!assetsReady || nodeStarted) return
             nodeStarted = true
             granted = resolved
+            localNetworkGranted = _localNetworkGranted
             if (granted) {
                 serviceStarted = true
                 serviceAction = startServiceAction
@@ -167,6 +178,9 @@ internal class ServerStartupCoordinator(
             startNodeAction = null
         }
 
+        if (!localNetworkGranted) {
+            _localNetworkDeniedToastPending.value = true
+        }
         if (granted) {
             serviceAction?.invoke()
             nodeAction?.invoke()
