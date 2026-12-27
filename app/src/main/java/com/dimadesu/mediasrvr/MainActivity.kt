@@ -14,6 +14,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isNotEmpty
 import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -140,7 +141,7 @@ class MainActivity : AppCompatActivity() {
         logViewModel = androidx.lifecycle.ViewModelProvider(this, androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application)).get(LogViewModel::class.java)
         logViewModel.lines.observe(this) { newLines ->
             // Check if ScrollView is at bottom (user is viewing latest logs)
-            val atBottom = if (scrollView.childCount > 0) {
+            val atBottom = if (scrollView.isNotEmpty()) {
                 val child = scrollView.getChildAt(0)
                 scrollView.scrollY + scrollView.height >= child.height
             } else {
