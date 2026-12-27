@@ -1,17 +1,19 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
 apply plugin: 'com.android.application'
-apply plugin: 'kotlin-android'
 
 android {
-    namespace 'com.dimadesu.mediasrvr'
-    compileSdkVersion 36
-    ndkVersion "27.0.12077973"
+    namespace = 'com.dimadesu.mediasrvr'
+    compileSdk = 36
+    ndkVersion = "27.0.12077973"
     defaultConfig {
-    applicationId "com.dimadesu.mediasrvr"
-    minSdkVersion 21
-    targetSdkVersion 36
-        versionCode 14
-        versionName "1.7.0"
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        applicationId = "com.dimadesu.mediasrvr"
+        minSdk = 21
+        targetSdk = 36
+        versionCode = 14
+        versionName = "1.7.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Configure external native build only if prebuilt libnode binaries (libnode.so) are present
         def libnodeSoExists = fileTree(dir: "${projectDir}/libnode/bin", include: '**/libnode.so').files.size() > 0
         if (libnodeSoExists) {
@@ -39,11 +41,10 @@ android {
         }
         ndk {
             if (availableAbis.size() > 0) {
-                // abiFilters accepts varargs; convert list to String[] explicitly
-                abiFilters availableAbis.toArray(new String[0])
+                abiFilters.addAll(availableAbis)
             } else {
                 // Fall back to common ABIs if no prebuilt binaries found
-                abiFilters "armeabi-v7a", "x86", "arm64-v8a", "x86_64"
+                abiFilters.addAll(["armeabi-v7a", "x86", "arm64-v8a", "x86_64"])
             }
         }
     }
@@ -54,63 +55,51 @@ android {
             if (keystorePropertiesFile.exists()) {
                 def keystoreProperties = new Properties()
                 keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
-                
-                storeFile file(keystoreProperties['storeFile'])
-                storePassword keystoreProperties['storePassword']
-                keyAlias keystoreProperties['keyAlias']
-                keyPassword keystoreProperties['keyPassword']
+
+                storeFile = file(keystoreProperties['storeFile'])
+                storePassword = keystoreProperties['storePassword']
+                keyAlias = keystoreProperties['keyAlias']
+                keyPassword = keystoreProperties['keyPassword']
             }
         }
     }
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled = false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.release
+            signingConfig = signingConfigs.release
         }
     }
 
     // For AAB (Play Store): uncompressed libs for 16 KB page alignment + mmap
     // For APK (GitHub releases): compressed libs for smaller download size
     def isApkBuild = gradle.startParameter.taskNames.any { it.toLowerCase().contains("assemble") }
-    packagingOptions {
+    packaging {
         jniLibs {
             useLegacyPackaging = isApkBuild
         }
     }
-    
-    // Custom APK output names
-    applicationVariants.all { variant ->
-        variant.outputs.all { output ->
-            def versionName = variant.versionName
-            def buildType = variant.buildType.name
-            outputFileName = "MediaSrvr-v${versionName}-${buildType}.apk"
-        }
-    }
 
-    // Use modern Java compatibility to avoid obsolete source/target warnings
+    // Use modern Java compatibility to avoid obsolete source/target warnings.
+    // With AGP 9 built-in Kotlin, kotlin.compilerOptions.jvmTarget defaults to targetCompatibility.
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_11
-        targetCompatibility JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
     }
     // Configure CMake externally only when libnode binaries exist (see above)
     if (fileTree(dir: "${projectDir}/libnode/bin", include: '**/libnode.so').files.size() > 0) {
         externalNativeBuild {
             cmake {
-                path "CMakeLists.txt"
+                path = file("CMakeLists.txt")
             }
         }
     }
 
-    // If you want Gradle to package prebuilt native libraries
-    // with your APK, modify the default source set configuration
-    // to include the directory of your prebuilt .so files as follows.
+    // Package prebuilt native libraries (libnode.so) when present
     sourceSets {
         main {
             if (fileTree(dir: "${projectDir}/libnode/bin", include: '**/libnode.so').files.size() > 0) {
-                jniLibs.srcDirs 'libnode/bin/'
-            } else {
-                // No prebuilt libs present — jniLibs not configured
+                jniLibs.directories.add('libnode/bin/')
             }
         }
     }
@@ -118,7 +107,6 @@ android {
 
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
-    implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.10"
     androidTestImplementation('androidx.test.espresso:espresso-core:3.5.1') {
         exclude group: 'androidx.annotation', module: 'annotation'
     }
@@ -134,30 +122,55 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
 
-// Pin the build JDK to 21 (current LTS). AGP 8.9 requires JDK 17+, which this
-// satisfies. Bytecode target stays at Java 11 (minSdk 21).
-kotlin {
-    jvmToolchain(21)
-}
-
-// Ensure Kotlin compiler JVM target matches Java compile options (Java 11)
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-    kotlinOptions {
-        jvmTarget = "11"
+// Pin the build JDK to 21 (current LTS). AGP 9 requires JDK 17+, which this
+// satisfies. Bytecode target stays at Java 11.
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
     }
 }
 
-// Custom AAB output names - create copy so Android Studio can still locate original
+// Custom APK and AAB output names - create copy so Android Studio can still locate original
 afterEvaluate {
-    tasks.named("bundleRelease").configure {
+    def versionName = android.defaultConfig.versionName
+    def injectedDir = providers.gradleProperty("android.injected.apk.location").orNull
+    def appProjectDir = layout.projectDirectory.asFile
+    def buildDirProvider = layout.buildDirectory
+
+    def apkCandidates = [
+        injectedDir ? new File(injectedDir, "release/app-release.apk") : null,
+        injectedDir ? new File(injectedDir, "app-release.apk") : null,
+        new File(appProjectDir, "release/app-release.apk"),
+    ].findAll { it != null }
+
+    tasks.named("assembleRelease").configure {
+        def buildApkProvider = buildDirProvider.file("outputs/apk/release/app-release.apk")
+        def newName = "MediaSrvr-v${versionName}-release.apk"
         doLast {
-            def originalBundle = file("${projectDir}/release/app-release.aab")
-            if (originalBundle.exists()) {
-                def newName = "MediaSrvr-v${android.defaultConfig.versionName}-release.aab"
-                def newFile = new File(originalBundle.parent, newName)
-                java.nio.file.Files.copy(originalBundle.toPath(), newFile.toPath(), 
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            (apkCandidates + [buildApkProvider.get().asFile]).unique().each { originalApk ->
+                if (originalApk.exists()) {
+                    def newFile = new File(originalApk.parentFile, newName)
+                    Files.copy(originalApk.toPath(), newFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+        }
+    }
+
+    def bundleCandidates = [
+        injectedDir ? new File(injectedDir, "release/app-release.aab") : null,
+        injectedDir ? new File(injectedDir, "app-release.aab") : null,
+        new File(appProjectDir, "release/app-release.aab"),
+    ].findAll { it != null }
+
+    tasks.named("bundleRelease").configure {
+        def buildBundleProvider = buildDirProvider.file("outputs/bundle/release/app-release.aab")
+        def newName = "MediaSrvr-v${versionName}-release.aab"
+        doLast {
+            (bundleCandidates + [buildBundleProvider.get().asFile]).unique().each { originalBundle ->
+                if (originalBundle.exists()) {
+                    def newFile = new File(originalBundle.parentFile, newName)
+                    Files.copy(originalBundle.toPath(), newFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
             }
         }
     }
