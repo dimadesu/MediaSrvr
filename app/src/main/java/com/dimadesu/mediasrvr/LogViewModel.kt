@@ -69,29 +69,36 @@ internal class LogPoller(
     private val readLines: () -> List<String>,
     private val onLines: (List<String>) -> Unit,
 ) {
+    private val lock = Any()
     private var pollJob: Job? = null
 
     val isPolling: Boolean
-        get() = pollJob?.isActive == true
+        get() = synchronized(lock) { pollJob?.isActive == true }
 
     fun start(intervalMs: Long = 1000L) {
-        if (pollJob?.isActive == true) return
-        pollJob = scope.launch(dispatcher) {
-            while (isActive) {
-                try {
-                    onLines(readLines())
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    onLines(listOf(e.toString()))
+        synchronized(lock) {
+            if (pollJob?.isActive == true) return
+            pollJob = scope.launch(dispatcher) {
+                while (isActive) {
+                    try {
+                        onLines(readLines())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        onLines(listOf(e.toString()))
+                    }
+                    delay(intervalMs)
                 }
-                delay(intervalMs)
             }
         }
     }
 
     fun stop() {
-        pollJob?.cancel()
-        pollJob = null
+        val jobToCancel = synchronized(lock) {
+            val current = pollJob
+            pollJob = null
+            current
+        }
+        jobToCancel?.cancel()
     }
 }

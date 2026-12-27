@@ -128,4 +128,43 @@ class LogViewModelTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun poller_concurrentStartAndStop_neverLeaksMultipleJobs() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val activeReaders = AtomicInteger(0)
+            val maxConcurrentReaders = AtomicInteger(0)
+            val poller = LogPoller(
+                scope = scope,
+                dispatcher = Dispatchers.Default,
+                readLines = {
+                    val current = activeReaders.incrementAndGet()
+                    maxConcurrentReaders.updateAndGet { prev -> maxOf(prev, current) }
+                    Thread.sleep(5L)
+                    activeReaders.decrementAndGet()
+                    emptyList()
+                },
+                onLines = {}
+            )
+
+            // Hammer start() concurrently from multiple threads: at most one job may launch
+            val threads = (1..8).map {
+                Thread {
+                    repeat(25) {
+                        poller.start(intervalMs = 10L)
+                    }
+                }
+            }
+            threads.forEach { it.start() }
+            threads.forEach { it.join() }
+
+            delay(40L)
+            poller.stop()
+            assertFalse(poller.isPolling)
+            assertEquals("Expected at most 1 concurrent poll job", 1, maxConcurrentReaders.get())
+        } finally {
+            scope.cancel()
+        }
+    }
 }
