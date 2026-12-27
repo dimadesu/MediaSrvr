@@ -12,8 +12,10 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isNotEmpty
 import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -140,7 +142,7 @@ class MainActivity : AppCompatActivity() {
         logViewModel = androidx.lifecycle.ViewModelProvider(this, androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application)).get(LogViewModel::class.java)
         logViewModel.lines.observe(this) { newLines ->
             // Check if ScrollView is at bottom (user is viewing latest logs)
-            val atBottom = if (scrollView.childCount > 0) {
+            val atBottom = if (scrollView.isNotEmpty()) {
                 val child = scrollView.getChildAt(0)
                 scrollView.scrollY + scrollView.height >= child.height
             } else {
@@ -270,7 +272,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (permissionRequest == PermissionRequest.AWAITING_RESUME) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            permissionRequest == PermissionRequest.AWAITING_RESUME
+        ) {
             // We're guaranteed to be RESUMED here, so request directly
             // (don't go through requestPermissionIfNeeded which re-checks lifecycle state)
             permissionRequest = PermissionRequest.IN_FLIGHT
@@ -420,9 +424,10 @@ class MainActivity : AppCompatActivity() {
             e.printStackTrace()
         }
         val prefs = applicationContext.getSharedPreferences("NODEJS_MOBILE_PREFS", Context.MODE_PRIVATE)
-        val editor = prefs.edit()
-        editor.putLong("NODEJS_MOBILE_APK_LastUpdateTime", lastUpdateTime)
-        editor.commit()
+        // Use synchronous commit on IO thread so the timestamp is flushed even if the process is hard-killed on Stop
+        prefs.edit(commit = true) {
+            putLong("NODEJS_MOBILE_APK_LastUpdateTime", lastUpdateTime)
+        }
     }
 
     private fun deleteFolderRecursively(file: File): Boolean {

@@ -8,4 +8,9 @@
         <item name="colorAccent">@color/colorAccent</item>
     </style>
 
+    <!-- MainActivity uses a dark log background; set it on the window to avoid root overdraw. -->
+    <style name="AppTheme.Main" parent="AppTheme">
+        <item name="android:windowBackground">@color/logBackground</item>
+    </style>
+
 </resources>
