@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- App is intentionally English-only; no localization is planned -->
+    <issue id="HardcodedText" severity="ignore" />
+</lint>
