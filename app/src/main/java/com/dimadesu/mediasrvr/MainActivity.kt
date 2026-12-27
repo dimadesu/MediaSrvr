@@ -17,7 +17,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isNotEmpty
 import androidx.core.view.updatePadding
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,26 +59,119 @@ class MainActivity : AppCompatActivity() {
 
         private const val TAG = "MediaSrvr"
 
-        /**
-         * Two parallel prerequisites must be satisfied before Node.js can start:
-         *   1. Assets ready  – log deleted, assets copied (IO thread)
-         *   2. Permission resolved – notification permission granted/denied/not-needed (Main thread)
-         * Both tracks run concurrently; [tryStart] launches Node once both are done.
-         */
-        private var startupInitiated = false          // Has the startup sequence been kicked off?
-        @Volatile private var assetsReady = false     // IO work completed? (@Volatile: written on IO, read on Main)
-        private var permissionResult: Boolean? = null  // null = pending, true = granted, false = denied
-        private var nodeStarted = false                // Double-launch guard
+        private fun startForegroundServiceCompat(appContext: Context) {
+            try {
+                val svcIntent = Intent(appContext, ForegroundService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appContext.startForegroundService(svcIntent)
+                } else {
+                    appContext.startService(svcIntent)
+                }
+            } catch (e: Exception) {
+                // Ignore failures starting the service; node can still be started.
+                e.printStackTrace()
+            }
+        }
 
-        /** Permission-request lifecycle sub-state. */
-        private enum class PermissionRequest { NONE, AWAITING_RESUME, IN_FLIGHT }
-        private var permissionRequest = PermissionRequest.NONE
+        private fun wasAPKUpdated(appContext: Context): Boolean {
+            val prefs = appContext.getSharedPreferences("NODEJS_MOBILE_PREFS", Context.MODE_PRIVATE)
+            val previousLastUpdateTime = prefs.getLong("NODEJS_MOBILE_APK_LastUpdateTime", 0)
+            var lastUpdateTime = 1L
+            try {
+                val packageInfo: PackageInfo? = getPackageInfoCompat(appContext, appContext.packageName)
+                if (packageInfo != null) lastUpdateTime = packageInfo.lastUpdateTime
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+            return lastUpdateTime != previousLastUpdateTime
+        }
+
+        private fun saveLastUpdateTime(appContext: Context) {
+            var lastUpdateTime = 1L
+            try {
+                val packageInfo: PackageInfo? = getPackageInfoCompat(appContext, appContext.packageName)
+                if (packageInfo != null) lastUpdateTime = packageInfo.lastUpdateTime
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+            val prefs = appContext.getSharedPreferences("NODEJS_MOBILE_PREFS", Context.MODE_PRIVATE)
+            // Use synchronous commit on IO thread so the timestamp is flushed even if the process is hard-killed on Stop
+            prefs.edit(commit = true) {
+                putLong("NODEJS_MOBILE_APK_LastUpdateTime", lastUpdateTime)
+            }
+        }
+
+        private fun deleteFolderRecursively(file: File): Boolean {
+            try {
+                var res = true
+                val children = file.listFiles() ?: emptyArray()
+                for (childFile in children) {
+                    if (childFile.isDirectory) {
+                        res = res and deleteFolderRecursively(childFile)
+                    } else {
+                        res = res and childFile.delete()
+                    }
+                }
+                res = res and file.delete()
+                return res
+            } catch (e: Exception) {
+                e.printStackTrace()
+                return false
+            }
+        }
+
+        private fun copyAssetFolder(assetManager: AssetManager, fromAssetPath: String, toPath: String): Boolean {
+            try {
+                val files = assetManager.list(fromAssetPath)
+                var res = true
+                if (files.isNullOrEmpty()) {
+                    res = res and copyAsset(assetManager, fromAssetPath, toPath)
+                } else {
+                    File(toPath).mkdirs()
+                    for (file in files) res = res and copyAssetFolder(assetManager, "$fromAssetPath/$file", "$toPath/$file")
+                }
+                return res
+            } catch (e: Exception) {
+                e.printStackTrace()
+                return false
+            }
+        }
+
+        private fun copyAsset(assetManager: AssetManager, fromAssetPath: String, toPath: String): Boolean {
+            try {
+                assetManager.open(fromAssetPath).use { input ->
+                    File(toPath).apply { parentFile?.mkdirs(); createNewFile() }
+                    FileOutputStream(toPath).use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                }
+                return true
+            } catch (e: Exception) {
+                e.printStackTrace()
+                return false
+            }
+        }
+
+        // Compatibility helper for fetching PackageInfo without using deprecated overloads
+        private fun getPackageInfoCompat(appContext: Context, packageName: String): PackageInfo? {
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    // Use the modern API available on API 33+
+                    appContext.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
+                } else {
+                    @Suppress("DEPRECATION")
+                    appContext.packageManager.getPackageInfo(packageName, 0)
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                null
+            }
+        }
     }
 
     private val REQ_POST_NOTIFICATIONS = 1001
-
-    // Flag to track when old logs have been cleared (prevents flash of stale logs)
-    private var logCleared = false
+    private val startupCoordinator = ServerStartupManager.coordinator
 
     // ViewModel that holds log lines across configuration changes
     private lateinit var logViewModel: LogViewModel
@@ -118,11 +213,9 @@ class MainActivity : AppCompatActivity() {
 
         // Stop server button
         val btStopServer = findViewById<Button>(R.id.btStopServer)
-        if (nodeStarted) {
-            btStopServer.isEnabled = true
-        }
+        btStopServer.isEnabled = startupCoordinator.serverStarted.value
         btStopServer.setOnClickListener {
-            if (permissionResult == true) {
+            if (startupCoordinator.permissionResult == true) {
                 val stopIntent = Intent(applicationContext, ForegroundService::class.java).apply {
                     action = ForegroundService.ACTION_STOP
                 }
@@ -160,48 +253,64 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        if (!startupInitiated) {
-            startupInitiated = true
-            Log.d(TAG, "First run: starting parallel asset-copy + permission-request")
+        // Observe process-scoped startup state so Activity recreation mid-startup stays in sync
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    startupCoordinator.logCleared.collect { cleared ->
+                        if (cleared) {
+                            logViewModel.startPolling()
+                        }
+                    }
+                }
+                launch {
+                    startupCoordinator.serverStarted.collect { started ->
+                        btStopServer.isEnabled = started
+                    }
+                }
+                launch {
+                    startupCoordinator.permissionDeniedToastPending.collect { pending ->
+                        if (pending) {
+                            startupCoordinator.consumePermissionDeniedToast()
+                            Toast.makeText(this@MainActivity, "Notification permission denied", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
 
-            // Track 1: IO work (delete stale log, copy assets if APK updated)
-            lifecycleScope.launch(Dispatchers.IO) {
-                val nodeDir = this@MainActivity.nodeDir
-
+        val appContext = applicationContext
+        val targetNodeDir = nodeDir
+        val initiatedNow = startupCoordinator.ensureStartup(
+            clearOldLog = {
                 // Clear old log file to prevent showing stale logs on startup
                 try {
-                    val logFile = File("$nodeDir/nms.log")
+                    val logFile = File("$targetNodeDir/nms.log")
                     if (logFile.exists()) logFile.delete()
                 } catch (_: Exception) { /* ignore */ }
-
-                // Mark log as cleared and start polling now that it's safe
-                logCleared = true
-                launch(Dispatchers.Main) { logViewModel.startPolling() }
-
-                if (wasAPKUpdated()) {
+            },
+            prepareAssets = {
+                if (wasAPKUpdated(appContext)) {
                     Log.d(TAG, "APK updated, copying assets...")
-                    val nodeDirReference = File(nodeDir)
-                    if (nodeDirReference.exists()) deleteFolderRecursively(File(nodeDir))
-                    copyAssetFolder(applicationContext.assets, "nodejs-project", nodeDir)
-                    saveLastUpdateTime()
+                    val nodeDirReference = File(targetNodeDir)
+                    if (nodeDirReference.exists()) deleteFolderRecursively(File(targetNodeDir))
+                    copyAssetFolder(appContext.assets, "nodejs-project", targetNodeDir)
+                    saveLastUpdateTime(appContext)
                     Log.d(TAG, "Assets copied")
                 }
-
-                assetsReady = true
                 Log.d(TAG, "Assets ready")
-                launch(Dispatchers.Main) { tryStart() }
-            }
+            },
+            startService = { startForegroundServiceCompat(appContext) },
+            startNode = { startNode(targetNodeDir) }
+        )
 
-            // Track 2: Notification permission (runs on Main thread)
+        if (initiatedNow) {
+            Log.d(TAG, "First run: starting parallel asset-copy + permission-request")
             requestPermissionIfNeeded()
         } else {
             // Activity recreated (config change, permission dialog, etc.)
-            Log.d(TAG, "Activity recreated: permissionRequest=$permissionRequest")
-            logCleared = true
-            logViewModel.startPolling()
-
-            // If we were waiting for the permission dialog when the Activity was recreated, retry
-            if (permissionRequest == PermissionRequest.AWAITING_RESUME) {
+            Log.d(TAG, "Activity recreated: permissionRequest=${startupCoordinator.permissionRequestState}")
+            if (startupCoordinator.permissionRequestState == ServerStartupCoordinator.PermissionRequestState.AWAITING_RESUME) {
                 requestPermissionIfNeeded()
             }
         }
@@ -229,93 +338,54 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Resolve notification permission (Track 2).
-     * Sets [permissionResult] and calls [tryStart] when resolved immediately,
+     * Reports result to [startupCoordinator] when resolved immediately,
      * or defers to [onResume] / [onRequestPermissionsResult].
      */
     private fun requestPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
                 Log.d(TAG, "Notification permission already granted")
-                permissionResult = true
-                tryStart()
+                startupCoordinator.onPermissionResolved(true)
             // Guard: requestPermissions() can recreate the Activity; without this check
             // the new Activity would re-call requestPermissions() in an infinite loop.
-            } else if (permissionRequest != PermissionRequest.IN_FLIGHT) {
+            } else if (startupCoordinator.permissionRequestState != ServerStartupCoordinator.PermissionRequestState.IN_FLIGHT) {
                 Log.d(TAG, "Requesting notification permission")
-                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                    permissionRequest = PermissionRequest.IN_FLIGHT
-                    ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    if (startupCoordinator.beginPermissionRequest()) {
+                        ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+                    }
                 } else {
-                    permissionRequest = PermissionRequest.AWAITING_RESUME
+                    startupCoordinator.markPermissionAwaitingResume()
                 }
             }
         } else {
             // Pre-Tiramisu: no runtime permission needed
-            permissionResult = true
-            tryStart()
+            startupCoordinator.onPermissionResolved(true)
         }
-    }
-
-    /**
-     * Convergence point: start service + Node when both prerequisites are met.
-     */
-    private fun tryStart() {
-        if (!assetsReady || permissionResult == null || nodeStarted) return
-        if (permissionResult == true) {
-            startServiceAndNode()
-        } else {
-            Toast.makeText(this, "Notification permission denied", Toast.LENGTH_LONG).show()
-            startNode()
-        }
-        findViewById<Button>(R.id.btStopServer).isEnabled = true
     }
 
     override fun onResume() {
         super.onResume()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            permissionRequest == PermissionRequest.AWAITING_RESUME
+            startupCoordinator.consumeAwaitingResume()
         ) {
             // We're guaranteed to be RESUMED here, so request directly
             // (don't go through requestPermissionIfNeeded which re-checks lifecycle state)
-            permissionRequest = PermissionRequest.IN_FLIGHT
             Log.d(TAG, "Requesting notification permission (from onResume)")
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
         }
     }
 
-    // Helper to start the foreground service and then the node process
-    private fun startServiceAndNode() {
-        try {
-            val svcIntent = Intent(applicationContext, ForegroundService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                applicationContext.startForegroundService(svcIntent)
-            } else {
-                applicationContext.startService(svcIntent)
-            }
-        } catch (e: Exception) {
-            // Ignore failures starting the service; node can still be started.
-            e.printStackTrace()
-        }
-
-        startNode()
-    }
-
-    /** Launch the Node.js process exactly once. */
-    private fun startNode() {
-        if (nodeStarted) return
-        nodeStarted = true
+    /** Launch the Node.js process on a dedicated background thread (called once by coordinator). */
+    private fun startNode(targetNodeDir: String) {
         Log.d(TAG, "Starting Node.js process")
         Thread {
-            startNodeWithArguments(arrayOf("node", "$nodeDir/main.js"))
+            startNodeWithArguments(arrayOf("node", "$targetNodeDir/main.js"))
         }.start()
     }
 
     override fun onStart() {
         super.onStart()
-        // Only start polling if log has been cleared (prevents flash of old logs)
-        if (logCleared) {
-            logViewModel.startPolling()
-        }
         // Register network callback to auto-refresh IPs on changes
         try {
             connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -402,108 +472,12 @@ class MainActivity : AppCompatActivity() {
 
     // removed unused native declaration; keep main external API above
 
-    private fun wasAPKUpdated(): Boolean {
-        val prefs = applicationContext.getSharedPreferences("NODEJS_MOBILE_PREFS", Context.MODE_PRIVATE)
-        val previousLastUpdateTime = prefs.getLong("NODEJS_MOBILE_APK_LastUpdateTime", 0)
-        var lastUpdateTime = 1L
-        try {
-            val packageInfo: PackageInfo? = getPackageInfoCompat(applicationContext.packageName)
-            if (packageInfo != null) lastUpdateTime = packageInfo.lastUpdateTime
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return lastUpdateTime != previousLastUpdateTime
-    }
-
-    private fun saveLastUpdateTime() {
-        var lastUpdateTime = 1L
-        try {
-            val packageInfo: PackageInfo? = getPackageInfoCompat(applicationContext.packageName)
-            if (packageInfo != null) lastUpdateTime = packageInfo.lastUpdateTime
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        val prefs = applicationContext.getSharedPreferences("NODEJS_MOBILE_PREFS", Context.MODE_PRIVATE)
-        // Use synchronous commit on IO thread so the timestamp is flushed even if the process is hard-killed on Stop
-        prefs.edit(commit = true) {
-            putLong("NODEJS_MOBILE_APK_LastUpdateTime", lastUpdateTime)
-        }
-    }
-
-    private fun deleteFolderRecursively(file: File): Boolean {
-        try {
-            var res = true
-            val children = file.listFiles() ?: emptyArray()
-            for (childFile in children) {
-                if (childFile.isDirectory) {
-                    res = res and deleteFolderRecursively(childFile)
-                } else {
-                    res = res and childFile.delete()
-                }
-            }
-            res = res and file.delete()
-            return res
-        } catch (e: Exception) {
-            e.printStackTrace()
-            return false
-        }
-    }
-
-    private fun copyAssetFolder(assetManager: AssetManager, fromAssetPath: String, toPath: String): Boolean {
-        try {
-            val files = assetManager.list(fromAssetPath)
-            var res = true
-            if (files.isNullOrEmpty()) {
-                res = res and copyAsset(assetManager, fromAssetPath, toPath)
-            } else {
-                File(toPath).mkdirs()
-                for (file in files) res = res and copyAssetFolder(assetManager, "$fromAssetPath/$file", "$toPath/$file")
-            }
-            return res
-        } catch (e: Exception) {
-            e.printStackTrace()
-            return false
-        }
-    }
-
-    private fun copyAsset(assetManager: AssetManager, fromAssetPath: String, toPath: String): Boolean {
-        try {
-            assetManager.open(fromAssetPath).use { input ->
-                File(toPath).apply { parentFile?.mkdirs(); createNewFile() }
-                FileOutputStream(toPath).use { output ->
-                    input.copyTo(output)
-                    output.flush()
-                }
-            }
-            return true
-        } catch (e: Exception) {
-            e.printStackTrace()
-            return false
-        }
-    }
-
     @Throws(IOException::class)
     private fun copyFile(`in`: InputStream, out: OutputStream) {
         `in`.use { input ->
             out.use { output ->
                 input.copyTo(output)
             }
-        }
-    }
-
-    // Compatibility helper for fetching PackageInfo without using deprecated overloads
-    private fun getPackageInfoCompat(packageName: String): PackageInfo? {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                // Use the modern API available on API 33+
-                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.getPackageInfo(packageName, 0)
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
         }
     }
 
@@ -612,9 +586,9 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_POST_NOTIFICATIONS) {
-            permissionResult = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-            Log.d(TAG, "Permission result: granted=$permissionResult")
-            tryStart()
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            Log.d(TAG, "Permission result: granted=$granted")
+            startupCoordinator.onPermissionResolved(granted)
         }
     }
 
