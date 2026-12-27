@@ -129,7 +129,7 @@ class ForegroundService : Service() {
                 // rely on explicit releaseWakeLocks() instead of a timeout; make non-reference-counted
                 wakeLock?.setReferenceCounted(false)
                 // Acquire without timeout to keep running indefinitely
-                @Suppress("DEPRECATION")
+                @Suppress("WakelockTimeout")
                 wakeLock?.acquire()
                 Log.i(TAG, "acquired partial wakelock (explicit release required)")
             }
