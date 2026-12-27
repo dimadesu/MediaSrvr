@@ -30,10 +30,6 @@ Uses:
 
 You can install app from Google Play Store. Follow [this link](https://play.google.com/store/apps/details?id=com.dimadesu.mediasrvr).
 
-#### Become alpha tester (aka "closed testing")
-
-Please join alpha testing to test early versions of the app. More details [here](https://gist.github.com/dimadesu/00283dc48a672d6d9468126adeaf8566).
-
 ### GitHub releases
 
 I was originally releasing .apk files using [GitHub releases](https://github.com/dimadesu/MediaSrvr/releases). I plan to continue releasing on GitHub as a backup.
