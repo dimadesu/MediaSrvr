@@ -49,7 +49,7 @@ I was originally releasing .apk files using [GitHub releases](https://github.com
 
 RTMP server starts automatically when the app is opened.
 
-To stop the server tap the button in the notification.
+To stop the server tap the "Stop server" button on the main screen or the button in the notification.
 
 ### Publish and play streams on the same device
 
