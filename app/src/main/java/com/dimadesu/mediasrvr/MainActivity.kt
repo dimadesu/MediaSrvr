@@ -61,6 +61,17 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_SCROLL_Y = "state_scroll_y"
         private const val STATE_FOLLOWING_BOTTOM = "state_following_bottom"
 
+        @JvmStatic
+        external fun startNodeWithArguments(arguments: Array<String>): Int
+
+        /** Launch the Node.js process on a dedicated background thread (called once by coordinator). */
+        private fun startNode(targetNodeDir: String) {
+            Log.d(TAG, "Starting Node.js process")
+            Thread {
+                startNodeWithArguments(arrayOf("node", "$targetNodeDir/main.js"))
+            }.start()
+        }
+
         private fun startForegroundServiceCompat(appContext: Context) {
             try {
                 val svcIntent = Intent(appContext, ForegroundService::class.java)
@@ -191,8 +202,6 @@ class MainActivity : AppCompatActivity() {
     /** Deterministic path to the Node.js project directory. */
     private val nodeDir: String
         get() = applicationContext.filesDir.absolutePath + "/nodejs-project"
-
-    external fun startNodeWithArguments(arguments: Array<String>): Int
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -411,14 +420,6 @@ class MainActivity : AppCompatActivity() {
             Log.d(TAG, "Requesting notification permission (from onResume)")
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
         }
-    }
-
-    /** Launch the Node.js process on a dedicated background thread (called once by coordinator). */
-    private fun startNode(targetNodeDir: String) {
-        Log.d(TAG, "Starting Node.js process")
-        Thread {
-            startNodeWithArguments(arrayOf("node", "$targetNodeDir/main.js"))
-        }.start()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
