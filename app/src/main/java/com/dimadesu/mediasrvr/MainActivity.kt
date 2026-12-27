@@ -20,18 +20,11 @@ import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.ListView
 import android.widget.Toast
-import android.widget.TextView
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
@@ -40,14 +33,8 @@ import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
-import java.io.FileReader
-import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
-import java.util.LinkedList
 
 class MainActivity : AppCompatActivity() {
 
@@ -190,7 +177,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logViewModel: LogViewModel
     private lateinit var urlViewModel: UrlViewModel
     private lateinit var scrollView: android.widget.ScrollView
-    private lateinit var logAdapter: ArrayAdapter<String>
     private lateinit var urlAdapter: UrlAdapter
     private var pendingScrollRestore = false
     private var initialLogsCommitted = false
@@ -544,82 +530,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshIps() {
         urlViewModel.refreshUrls()
-    }
-
-    // removed unused native declaration; keep main external API above
-
-    @Throws(IOException::class)
-    private fun copyFile(`in`: InputStream, out: OutputStream) {
-        `in`.use { input ->
-            out.use { output ->
-                input.copyTo(output)
-            }
-        }
-    }
-
-    // Returns list of device IP addresses (IPv4 only, excluding loopback and mobile data)
-    private fun getDeviceIpList(): List<String> {
-        val ipList = mutableListOf<String>()
-        try {
-            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
-            val mobileIfRegex = Regex("(?i).*(rmnet|ccmni|pdp|wwan|rmnet_data|rmnet_qti).*")
-            while (interfaces.hasMoreElements()) {
-                val nif = interfaces.nextElement()
-                val ifName = nif.name ?: nif.displayName ?: ""
-                if (mobileIfRegex.matches(ifName)) continue
-                
-                val addrs = nif.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
-                        val host = addr.hostAddress ?: continue
-                        ipList.add(host)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return ipList
-    }
-
-    // Returns a formatted string containing device IPs on available network interfaces
-    private fun getDeviceIps(): String {
-        val sb = StringBuilder()
-        try {
-            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
-            // common mobile interface name patterns to exclude (rmnet, ccmni, pdp, wwan, etc.)
-            val mobileIfRegex = Regex("(?i).*(rmnet|ccmni|pdp|wwan|rmnet_data|rmnet_qti).*")
-            while (interfaces.hasMoreElements()) {
-                val nif = interfaces.nextElement()
-                val ifName = nif.name ?: nif.displayName ?: ""
-                if (mobileIfRegex.matches(ifName)) {
-                    // skip mobile data interfaces
-                    continue
-                }
-                val addrs = nif.inetAddresses
-                val linePrefix = "${nif.displayName}: "
-                val entries = mutableListOf<String>()
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    // Only include IPv4 addresses (filter out IPv6)
-                    if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
-                        val host = addr.hostAddress ?: continue
-                        entries.add(host)
-                    }
-                }
-                if (entries.isNotEmpty()) {
-                    sb.append(linePrefix)
-                    sb.append(entries.joinToString(", "))
-                    sb.append("\n")
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            return "Error enumerating IPs\n"
-        }
-        val result = sb.toString().ifEmpty { "No network interfaces found\n" }
-        return result
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
