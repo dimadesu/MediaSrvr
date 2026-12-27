@@ -30,6 +30,7 @@ internal class ServerStartupCoordinator(
     private var assetsReady = false
     private var _permissionResult: Boolean? = null
     private var nodeStarted = false
+    private var serviceStarted = false
     private var _permissionRequestState = PermissionRequestState.NONE
 
     private var startServiceAction: (() -> Unit)? = null
@@ -47,6 +48,9 @@ internal class ServerStartupCoordinator(
     val permissionResult: Boolean?
         get() = synchronized(lock) { _permissionResult }
 
+    val isForegroundServiceStarted: Boolean
+        get() = synchronized(lock) { serviceStarted }
+
     val permissionRequestState: PermissionRequestState
         get() = synchronized(lock) { _permissionRequestState }
 
@@ -63,8 +67,10 @@ internal class ServerStartupCoordinator(
         startNode: () -> Unit,
     ): Boolean {
         synchronized(lock) {
-            if (!nodeStarted) {
+            if (!serviceStarted) {
                 startServiceAction = startService
+            }
+            if (!nodeStarted) {
                 startNodeAction = startNode
             }
             if (startupInitiated) return false
@@ -121,9 +127,20 @@ internal class ServerStartupCoordinator(
     }
 
     fun onPermissionResolved(granted: Boolean) {
+        var lateServiceStart: (() -> Unit)? = null
         synchronized(lock) {
             _permissionResult = granted
             _permissionRequestState = PermissionRequestState.NONE
+            if (granted && nodeStarted && !serviceStarted) {
+                serviceStarted = true
+                lateServiceStart = startServiceAction
+                startServiceAction = null
+            }
+        }
+        if (lateServiceStart != null) {
+            _permissionDeniedToastPending.value = false
+            lateServiceStart?.invoke()
+            return
         }
         tryStart()
     }
@@ -134,16 +151,19 @@ internal class ServerStartupCoordinator(
 
     private fun tryStart() {
         val granted: Boolean
-        val serviceAction: (() -> Unit)?
+        var serviceAction: (() -> Unit)? = null
         val nodeAction: (() -> Unit)?
         synchronized(lock) {
             val resolved = _permissionResult ?: return
             if (!assetsReady || nodeStarted) return
             nodeStarted = true
             granted = resolved
-            serviceAction = startServiceAction
+            if (granted) {
+                serviceStarted = true
+                serviceAction = startServiceAction
+                startServiceAction = null
+            }
             nodeAction = startNodeAction
-            startServiceAction = null
             startNodeAction = null
         }
 

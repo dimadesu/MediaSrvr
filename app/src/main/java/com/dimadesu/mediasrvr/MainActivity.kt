@@ -219,7 +219,7 @@ class MainActivity : AppCompatActivity() {
         val btStopServer = findViewById<Button>(R.id.btStopServer)
         btStopServer.isEnabled = startupCoordinator.serverStarted.value
         btStopServer.setOnClickListener {
-            if (startupCoordinator.permissionResult == true) {
+            if (startupCoordinator.isForegroundServiceStarted) {
                 val stopIntent = Intent(applicationContext, ForegroundService::class.java).apply {
                     action = ForegroundService.ACTION_STOP
                 }
@@ -425,13 +425,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            startupCoordinator.consumeAwaitingResume()
-        ) {
-            // We're guaranteed to be RESUMED here, so request directly
-            // (don't go through requestPermissionIfNeeded which re-checks lifecycle state)
-            Log.d(TAG, "Requesting notification permission (from onResume)")
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                if (startupCoordinator.permissionResult != true) {
+                    Log.d(TAG, "Notification permission granted in Settings; promoting foreground service")
+                    startupCoordinator.onPermissionResolved(true)
+                }
+            } else if (startupCoordinator.consumeAwaitingResume()) {
+                // We're guaranteed to be RESUMED here, so request directly
+                // (don't go through requestPermissionIfNeeded which re-checks lifecycle state)
+                Log.d(TAG, "Requesting notification permission (from onResume)")
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+            }
         }
     }
 

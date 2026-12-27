@@ -163,4 +163,40 @@ class ServerStartupCoordinatorTest {
             processScope.cancel()
         }
     }
+
+    @Test
+    fun permissionGrantedLaterInSettings_promotesForegroundServiceWithoutRestartingNode() = runBlocking {
+        val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val coordinator = ServerStartupCoordinator(processScope, Dispatchers.Default)
+            val serviceStarts = AtomicInteger(0)
+            val nodeStarts = AtomicInteger(0)
+
+            coordinator.ensureStartup(
+                clearOldLog = {},
+                prepareAssets = {},
+                startService = { serviceStarts.incrementAndGet() },
+                startNode = { nodeStarts.incrementAndGet() }
+            )
+            coordinator.onPermissionResolved(false)
+            coordinator.serverStarted.first { it }
+
+            assertEquals(0, serviceStarts.get())
+            assertEquals(1, nodeStarts.get())
+            assertFalse(coordinator.isForegroundServiceStarted)
+
+            // User enables notification permission in Android Settings and returns to MainActivity
+            coordinator.onPermissionResolved(true)
+            // Duplicate resume check must be idempotent
+            coordinator.onPermissionResolved(true)
+
+            assertEquals(1, serviceStarts.get())
+            assertEquals(1, nodeStarts.get())
+            assertTrue(coordinator.isForegroundServiceStarted)
+            assertEquals(true, coordinator.permissionResult)
+            assertFalse(coordinator.permissionDeniedToastPending.value)
+        } finally {
+            processScope.cancel()
+        }
+    }
 }
