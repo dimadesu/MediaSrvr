@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isNotEmpty
@@ -423,9 +424,10 @@ class MainActivity : AppCompatActivity() {
             e.printStackTrace()
         }
         val prefs = applicationContext.getSharedPreferences("NODEJS_MOBILE_PREFS", Context.MODE_PRIVATE)
-        val editor = prefs.edit()
-        editor.putLong("NODEJS_MOBILE_APK_LastUpdateTime", lastUpdateTime)
-        editor.commit()
+        // Use synchronous commit on IO thread so the timestamp is flushed even if the process is hard-killed on Stop
+        prefs.edit(commit = true) {
+            putLong("NODEJS_MOBILE_APK_LastUpdateTime", lastUpdateTime)
+        }
     }
 
     private fun deleteFolderRecursively(file: File): Boolean {
