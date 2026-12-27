@@ -91,4 +91,12 @@ class ScrollStateHelperTest {
             )
         )
     }
+
+    @Test
+    fun canRestoreScroll_requiresPendingRestoreAndBothListsCommitted() {
+        assertFalse(ScrollStateHelper.canRestoreScroll(pendingScrollRestore = false, initialUrlsCommitted = true, initialLogsCommitted = true))
+        assertFalse(ScrollStateHelper.canRestoreScroll(pendingScrollRestore = true, initialUrlsCommitted = false, initialLogsCommitted = true))
+        assertFalse(ScrollStateHelper.canRestoreScroll(pendingScrollRestore = true, initialUrlsCommitted = true, initialLogsCommitted = false))
+        assertTrue(ScrollStateHelper.canRestoreScroll(pendingScrollRestore = true, initialUrlsCommitted = true, initialLogsCommitted = true))
+    }
 }

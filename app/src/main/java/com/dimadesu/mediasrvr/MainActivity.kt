@@ -193,6 +193,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logAdapter: ArrayAdapter<String>
     private lateinit var urlAdapter: UrlAdapter
     private var pendingScrollRestore = false
+    private var initialLogsCommitted = false
+    private var initialUrlsCommitted = false
     private var savedScrollY = 0
     private var savedFollowingBottom = false
     private var connectivityManager: ConnectivityManager? = null
@@ -266,25 +268,10 @@ class MainActivity : AppCompatActivity() {
 
             // Submit the new list via ListAdapter (diff applied on background thread)
             logAdapterRv.submitList(ArrayList(newLines)) {
-                if (shouldRestore && pendingScrollRestore) {
-                    pendingScrollRestore = false
-                    scrollView.post {
-                        if (scrollView.isNotEmpty()) {
-                            val child = scrollView.getChildAt(0)
-                            val targetY = ScrollStateHelper.computeRestoredScrollY(
-                                savedScrollY = savedScrollY,
-                                savedFollowingBottom = savedFollowingBottom,
-                                viewportHeight = scrollView.height,
-                                contentHeight = child.height
-                            )
-                            if (targetY == null) {
-                                scrollView.fullScroll(android.view.View.FOCUS_DOWN)
-                            } else {
-                                scrollView.scrollTo(0, targetY)
-                            }
-                        }
-                    }
-                } else if (newLines.isNotEmpty() && atBottom) {
+                if (shouldRestore) {
+                    initialLogsCommitted = true
+                    tryRestoreScrollPosition()
+                } else if (!pendingScrollRestore && newLines.isNotEmpty() && atBottom) {
                     // Auto-scroll only if user was already at the bottom
                     scrollView.post {
                         scrollView.fullScroll(android.view.View.FOCUS_DOWN)
@@ -370,16 +357,56 @@ class MainActivity : AppCompatActivity() {
         urlViewModel = androidx.lifecycle.ViewModelProvider(this).get(UrlViewModel::class.java)
         val cachedUrls = urlViewModel.urls.value
         if (cachedUrls.isNotEmpty()) {
-            urlAdapter.submitList(cachedUrls)
+            urlAdapter.submitList(cachedUrls) {
+                initialUrlsCommitted = true
+                tryRestoreScrollPosition()
+            }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 urlViewModel.urls.collect { urls ->
-                    urlAdapter.submitList(urls)
+                    urlAdapter.submitList(urls) {
+                        if (urls.isNotEmpty()) {
+                            initialUrlsCommitted = true
+                            tryRestoreScrollPosition()
+                        }
+                    }
                 }
             }
         }
         urlViewModel.refreshUrls()
+    }
+
+    /**
+     * Restores the saved ScrollView position once both rvUrls and rvLogs have committed
+     * their initial items after a configuration change, ensuring child.height reflects both lists.
+     */
+    private fun tryRestoreScrollPosition() {
+        if (!ScrollStateHelper.canRestoreScroll(
+                pendingScrollRestore = pendingScrollRestore,
+                initialUrlsCommitted = initialUrlsCommitted,
+                initialLogsCommitted = initialLogsCommitted
+            )
+        ) {
+            return
+        }
+        pendingScrollRestore = false
+        scrollView.post {
+            if (scrollView.isNotEmpty()) {
+                val child = scrollView.getChildAt(0)
+                val targetY = ScrollStateHelper.computeRestoredScrollY(
+                    savedScrollY = savedScrollY,
+                    savedFollowingBottom = savedFollowingBottom,
+                    viewportHeight = scrollView.height,
+                    contentHeight = child.height
+                )
+                if (targetY == null) {
+                    scrollView.fullScroll(android.view.View.FOCUS_DOWN)
+                } else {
+                    scrollView.scrollTo(0, targetY)
+                }
+            }
+        }
     }
 
     /**

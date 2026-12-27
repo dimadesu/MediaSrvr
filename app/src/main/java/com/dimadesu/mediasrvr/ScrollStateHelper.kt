@@ -22,6 +22,18 @@ internal object ScrollStateHelper {
     }
 
     /**
+     * Returns true when both the initial URL list and initial log list have been committed,
+     * meaning the ScrollView content has all sections populated and can safely restore scroll.
+     */
+    fun canRestoreScroll(
+        pendingScrollRestore: Boolean,
+        initialUrlsCommitted: Boolean,
+        initialLogsCommitted: Boolean,
+    ): Boolean {
+        return pendingScrollRestore && initialUrlsCommitted && initialLogsCommitted
+    }
+
+    /**
      * Computes the target scrollY after recreation, clamped to the new scrollable range.
      * Returns null when the caller should anchor to the bottom (fullScroll(FOCUS_DOWN)).
      */
